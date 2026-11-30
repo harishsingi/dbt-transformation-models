@@ -10,7 +10,7 @@ select
     sum(gross_revenue) as gross_revenue,
     sum(gross_profit) as gross_profit,
     sum(net_revenue) as net_revenue,
-    sum(net_revenue) / nullif(count(*), 0) as avg_order_value,
-    sum(gross_profit) / nullif(sum(gross_revenue), 0) as gross_margin_pct
+    {{ safe_divide('sum(net_revenue)', 'count(*)') }} as avg_order_value,
+    {{ safe_divide('sum(gross_profit)', 'sum(gross_revenue)') }} as gross_margin_pct
 from {{ ref('fct_orders') }}
 group by order_date

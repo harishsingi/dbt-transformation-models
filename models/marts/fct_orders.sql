@@ -1,6 +1,7 @@
 {{ config(materialized='table') }}
 
 select
+    {{ surrogate_key(['order_id']) }} as order_sk,
     order_id,
     customer_id,
     order_date,
@@ -11,7 +12,7 @@ select
     gross_revenue,
     total_cost,
     gross_profit,
-    gross_profit / nullif(gross_revenue, 0) as gross_margin_pct,
+    {{ safe_divide('gross_profit', 'gross_revenue') }} as gross_margin_pct,
     discount_amount,
     discount_applied,
     net_revenue,

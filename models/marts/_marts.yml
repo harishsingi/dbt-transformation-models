@@ -4,6 +4,9 @@ models:
   - name: dim_customers
     description: Customer dimension with lifetime value and value tier.
     columns:
+      - name: customer_sk
+        description: Stable surrogate key, md5 of the customer id.
+        tests: [unique, not_null]
       - name: customer_id
         tests: [unique, not_null]
       - name: lifetime_revenue
@@ -36,6 +39,9 @@ models:
   - name: fct_orders
     description: "{{ doc('fulfilled_order') }} One row per fulfilled order; cancelled and refunded orders are excluded."
     columns:
+      - name: order_sk
+        description: Stable surrogate key, md5 of the order id.
+        tests: [unique, not_null]
       - name: order_id
         tests: [unique, not_null]
       - name: customer_id

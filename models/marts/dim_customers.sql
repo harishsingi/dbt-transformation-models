@@ -1,6 +1,7 @@
 {{ config(materialized='table') }}
 
 select
+    {{ surrogate_key(['c.customer_id']) }} as customer_sk,
     c.customer_id,
     c.first_name,
     c.last_name,

@@ -35,19 +35,39 @@ runnable end to end on a local DuckDB file with no warehouse:
   margin and margin percent; `fct_orders` with one row per fulfilled
   order (completed or shipped only) plus gross margin percent; and
   `mart_daily_revenue` for dashboards.
-- **Tests** — 102 data tests: uniqueness, not-null, accepted values, and
-  relationships on every key, plus 10 singular tests, including
+- **Tests** — 98 generic tests: uniqueness, not-null, accepted values, and
+  relationships on every key, plus 13 singular tests, including
   cross-model reconciliation (customer lifetime revenue matches the
   fact table, daily revenue matches the fact table, line counts match
-  the line items, and every fact row's arithmetic holds). Source
-  freshness is configured on the customer source.
+  the line items, and every fact row's arithmetic holds) and tests
+  that prove the new macros behave (`safe_divide` returns null on a
+  zero denominator, `surrogate_key` is deterministic and keeps
+  neighbouring values apart, the date spine covers the order range
+  with no gaps). Source freshness is configured on the customer
+  source.
+- **Semantic layer** — a `date_spine` model (one row per calendar
+  day from the first order date to the last), two semantic models
+  (`orders`, `customers`), and 8 metrics (`total_net_revenue`,
+  `total_gross_revenue`, `total_gross_profit`, `order_count`,
+  `average_order_value`, `gross_margin_pct`,
+  `total_lifetime_revenue`, `customer_count`). A dashboard asks for
+  a metric by name and the definition here decides how it is
+  computed, so two tools can never disagree about revenue. See
+  `docs/lineage.md` for the full trace from raw seed to metric.
 - **Snapshot** — a timestamp-strategy snapshot of `stg_customers` keeps
   history as customer records change, the SCD Type 2 pattern used for
   slowly changing dimensions.
 - **Macros** — `cents_to_dollars` (rounded to the cent),
   `order_status_label`, `capped_discount`, `value_tier`, and
   `fulfilled_statuses_list` hold the repeated logic in one place so
-  every model applies the same rule.
+  every model applies the same rule. Three hand-written
+  dbt_utils-style macros join them: `safe_divide` (null, not an
+  error, on a zero or null denominator), `surrogate_key` (stable
+  md5 key from a list of columns, with a separator so neighbouring
+  values cannot collide), and `date_spine` (one row per day between
+  two date expressions). `fct_orders` and `mart_daily_revenue`
+  divide through `safe_divide`; `fct_orders` and `dim_customers`
+  carry surrogate keys from `surrogate_key`.
 - **Config in one place** — value-tier thresholds and the fulfilled
   status list live as vars in `dbt_project.yml`; no model hardcodes a
   threshold or a status list. The profile has dev and prod targets and
@@ -118,6 +138,60 @@ flowchart LR
 | No tests on raw data | Bad keys and broken joins surface downstream | Unique, not-null, relationship, and value tests on every key |
 | Thresholds buried in SQL | Tier cuts drift between models | Tier thresholds and fulfilled statuses are vars in `dbt_project.yml` |
 
+## Semantic layer
+
+One tested definition per metric, written against the marts, never
+against the raw tables:
+
+| Metric | Definition |
+|---|---|
+| `total_net_revenue` | Sum of `net_revenue` over fulfilled orders |
+| `total_gross_revenue` | Sum of `gross_revenue` over fulfilled orders |
+| `total_gross_profit` | Sum of `gross_profit` over fulfilled orders |
+| `order_count` | Count of fulfilled orders |
+| `average_order_value` | `total_net_revenue / order_count` |
+| `gross_margin_pct` | `total_gross_profit / total_gross_revenue` |
+| `total_lifetime_revenue` | Sum of `lifetime_revenue` across customers |
+| `customer_count` | Count of customers |
+
+The `orders` semantic model sits on `fct_orders` (time dimension
+`order_date`, dimensions `status`, `channel`, `customer_id`); the
+`customers` model sits on `dim_customers` (dimensions `region`,
+`segment`, `value_tier`, `signup_date`). `date_spine` is the time
+spine: one row per calendar day from the first order date to the
+last, built by the `date_spine` macro, so time-based queries have a
+complete axis even on days with no orders. The definitions live in
+`models/semantic/_semantic.yml` and are validated by `dbt parse`
+and `dbt build`. Querying the metrics needs a MetricFlow setup,
+which is deliberately out of scope: the definitions are the
+deliverable here, not a live query server. `docs/lineage.md`
+traces `total_net_revenue` all the way back to the raw seeds.
+
+```mermaid
+flowchart LR
+    S[Seeds<br/>raw_*] --> M[Marts<br/>fct_orders / dim_customers]
+    M --> SM[Semantic models<br/>orders / customers]
+    SM --> MT[Metrics<br/>total_net_revenue<br/>average_order_value<br/>gross_margin_pct]
+    DS[date_spine<br/>689 days] --> SM
+```
+
+## Macros
+
+The project uses no dbt packages, but it has hand-written
+equivalents of the three dbt_utils-style helpers it actually
+needs, each with a test proving it behaves:
+
+- `safe_divide(numerator, denominator)` — null on a zero or null
+  denominator, never an error and never a misleading zero. Used
+  for every ratio in `fct_orders` and `mart_daily_revenue`.
+- `surrogate_key(columns)` — stable md5 key from a list of
+  columns, nulls as empty strings, values joined with `|` so
+  neighbouring values cannot collide. Used for `order_sk` and
+  `customer_sk`.
+- `date_spine(start_date, end_date)` — one row per day between two
+  date expressions. Used by the `date_spine` model, whose range
+  comes from the data itself.
+
 ## Run
 
 ```bash
@@ -149,14 +223,20 @@ file. To point the project at another warehouse, add a target to
 ## How to test
 
 ```bash
-# Full dbt run: seeds, models, snapshot, and all 102 data tests
+# Full dbt run: seeds, models, snapshot, and all 111 tests
+# (98 generic + 13 singular)
 dbt build --profiles-dir .
 
 # dbt tests only, against already-built models
 dbt test --profiles-dir .
 
+# List the semantic layer: 2 semantic models, 8 metrics
+dbt list --profiles-dir . --resource-type metric
+dbt list --profiles-dir . --resource-type semantic_model
+
 # Python tests (stdlib unittest, no extra dependencies): seed-file
-# integrity, generator determinism, and project config rules
+# integrity, generator determinism, project config rules, and the
+# semantic layer and macro checks
 python -m unittest discover -s python_tests -v
 
 # Compile the analyses without materializing them
@@ -166,10 +246,10 @@ dbt compile --profiles-dir . --select "resource_type:analysis"
 Example output (`dbt build`):
 
 ```
-Done. PASS=115 WARN=0 ERROR=0 SKIP=0 NO-OP=0 REUSED=0 TOTAL=115
+Done. PASS=125 WARN=0 ERROR=0 SKIP=0 NO-OP=0 REUSED=0 TOTAL=125
 ```
 
-Verified against the seed data (2026-11-24, dbt Core 1.12 /
+Verified against the seed data (2026-11-30, dbt Core 1.12 /
 dbt-duckdb 1.11, Python 3.12):
 
 ```
@@ -181,7 +261,9 @@ mart_daily_revenue: 362 days
 fct net revenue:  $219,221.24
 value tiers:      95 high / 65 mid / 35 low / 5 never ordered
 snapshot:         200 customer rows
-python tests:     20 passed
+date_spine:       689 days (2024-01-02 to 2025-11-20)
+metrics:          8 (2 semantic models)
+python tests:     30 passed
 ```
 
 ## Files
@@ -202,20 +284,31 @@ python tests:     20 passed
 - `macros/value_tier.sql` — customer value tier from project vars
 - `macros/fulfilled_statuses_list.sql` — fulfilled-status list rendered from project vars
 - `macros/generate_schema_name.sql` — custom schemas used exactly as written
+- `macros/safe_divide.sql`, `macros/surrogate_key.sql`, `macros/date_spine.sql` — hand-written dbt_utils-style helpers, each with a proving test
+- `models/semantic/date_spine.sql` — time spine, one row per day from the first to the last order date
+- `models/semantic/_semantic.yml` — semantic models (`orders`, `customers`) and 8 metrics, plus `date_spine` model docs and tests
+- `docs/lineage.md` — lineage doc tracing `total_net_revenue` from raw seeds to metric
 - `snapshots/customers_snapshot.sql` — timestamp-strategy snapshot of `stg_customers` (SCD Type 2)
 - `seeds/raw_*.csv` — synthetic raw data (200 customers, 40 products, 800 orders, 2,003 items)
 - `scripts/generate_seeds.py` — regenerates the seed CSVs deterministically
-- `tests/assert_*.sql` — 10 singular tests (2 original, 8 added: discount and quantity guards, enriched-model guards, and cross-model reconciliation)
+- `tests/assert_*.sql` — 13 singular tests (2 original, 8 added: discount and quantity guards, enriched-model guards, and cross-model reconciliation; 3 more for the new macros and the date spine)
 - `analyses/revenue_by_category.sql`, `customer_value_segments.sql` — compiled, never materialized
 - `docs/overview.md` — shared doc blocks for fulfilled orders, net revenue, discounts, and value tiers
-- `python_tests/test_generate_seeds.py`, `test_project_config.py` — 20 stdlib-unittest checks on seeds, determinism, and config rules
+- `python_tests/test_generate_seeds.py`, `test_project_config.py`, `test_semantic_layer.py` — 30 stdlib-unittest checks on seeds, determinism, config rules, and the semantic layer and macros
 - `requirements.txt` — `dbt-duckdb`
 
 ## Deliberately left simple
 
 - **No dbt packages.** No `dbt_utils` or other dependency: everything
   here is hand-written so the project installs with one package and
-  nothing else to keep up to date.
+  nothing else to keep up to date. The three utility macros
+  (`safe_divide`, `surrogate_key`, `date_spine`) are hand-written
+  equivalents of the dbt_utils-style helpers the project actually
+  uses, not the package itself.
+- **No live MetricFlow queries.** The semantic layer defines models
+  and metrics and dbt validates them, but querying a metric needs a
+  MetricFlow setup, which is not included. The definitions are the
+  deliverable; the query server is a future step, not this repo.
 - **No incremental models.** 800 orders fully refresh in seconds; an
   incremental strategy would add complexity with no benefit at this
   scale. The marts are plain tables.

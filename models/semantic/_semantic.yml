@@ -1,0 +1,166 @@
+version: 2
+
+# Semantic layer: one tested definition for each metric, written
+# against the marts, not against the raw tables. A dashboard or
+# analyst asks for a metric by name (total_net_revenue,
+# average_order_value) and the definition here decides how it is
+# computed, so two tools can never disagree about revenue. The
+# measures live on the semantic models; the metrics below combine
+# them. All of this is parsed and validated by `dbt parse` and
+# `dbt build`; querying the metrics needs a MetricFlow setup, which
+# is deliberately out of scope (see README, Deliberately left simple).
+
+models:
+  - name: date_spine
+    description: One row per calendar day from the first order date to the last. Time spine for the semantic layer.
+    time_spine:
+      standard_granularity_column: date_day
+    columns:
+      - name: date_day
+        description: Calendar day, one row per day, no gaps.
+        granularity: day
+        tests: [unique, not_null]
+
+semantic_models:
+  - name: orders
+    description: One row per fulfilled order, from fct_orders. The only place revenue is defined.
+    model: ref('fct_orders')
+    defaults:
+      agg_time_dimension: order_date
+    dimensions:
+      - name: order_date
+        description: Date the order was placed.
+        type: time
+        type_params:
+          time_granularity: day
+        expr: order_date
+      - name: status
+        description: Fulfilled status, completed or shipped.
+        type: categorical
+        expr: status
+      - name: channel
+        description: Order channel, web, mobile, or phone.
+        type: categorical
+        expr: channel
+      - name: customer_id
+        description: Customer who placed the order.
+        type: categorical
+        expr: customer_id
+    measures:
+      - name: net_revenue
+        description: Net revenue over fulfilled orders (gross minus applied discount).
+        agg: sum
+        expr: net_revenue
+      - name: gross_revenue
+        description: Gross revenue over fulfilled orders.
+        agg: sum
+        expr: gross_revenue
+      - name: gross_profit
+        description: Gross profit over fulfilled orders.
+        agg: sum
+        expr: gross_profit
+      - name: order_count
+        description: Count of fulfilled orders.
+        agg: count
+        expr: order_id
+    entities:
+      - name: order
+        type: primary
+        expr: order_id
+      - name: customer
+        type: foreign
+        expr: customer_id
+
+  - name: customers
+    description: One row per customer, from dim_customers.
+    model: ref('dim_customers')
+    defaults:
+      agg_time_dimension: signup_date
+    dimensions:
+      - name: region
+        description: Customer region.
+        type: categorical
+        expr: region
+      - name: segment
+        description: Customer segment.
+        type: categorical
+        expr: segment
+      - name: value_tier
+        description: Customer value band from lifetime fulfilled revenue.
+        type: categorical
+        expr: value_tier
+      - name: signup_date
+        description: Date the customer signed up.
+        type: time
+        type_params:
+          time_granularity: day
+        expr: signup_date
+    measures:
+      - name: customer_lifetime_revenue
+        description: Sum of lifetime net revenue across customers.
+        agg: sum
+        expr: lifetime_revenue
+      - name: customer_order_count
+        description: Sum of order counts across customers.
+        agg: sum
+        expr: order_count
+      - name: customer_count
+        description: Count of customers.
+        agg: count
+        expr: customer_id
+    entities:
+      - name: customer
+        type: primary
+        expr: customer_id
+
+metrics:
+  - name: total_net_revenue
+    description: Total net revenue over fulfilled orders. Net means gross revenue minus the discount actually applied.
+    label: Total net revenue
+    type: simple
+    type_params:
+      measure: net_revenue
+  - name: total_gross_revenue
+    description: Total gross revenue over fulfilled orders, before discounts.
+    label: Total gross revenue
+    type: simple
+    type_params:
+      measure: gross_revenue
+  - name: total_gross_profit
+    description: Total gross profit over fulfilled orders.
+    label: Total gross profit
+    type: simple
+    type_params:
+      measure: gross_profit
+  - name: order_count
+    description: Number of fulfilled orders.
+    label: Order count
+    type: simple
+    type_params:
+      measure: order_count
+  - name: average_order_value
+    description: Net revenue per fulfilled order. Null when there are no orders, never zero.
+    label: Average order value
+    type: ratio
+    type_params:
+      numerator: total_net_revenue
+      denominator: order_count
+  - name: gross_margin_pct
+    description: Gross profit as a share of gross revenue.
+    label: Gross margin %
+    type: ratio
+    type_params:
+      numerator: total_gross_profit
+      denominator: total_gross_revenue
+  - name: total_lifetime_revenue
+    description: Total lifetime net revenue across all customers.
+    label: Total lifetime revenue
+    type: simple
+    type_params:
+      measure: customer_lifetime_revenue
+  - name: customer_count
+    description: Number of customers.
+    label: Customer count
+    type: simple
+    type_params:
+      measure: customer_count

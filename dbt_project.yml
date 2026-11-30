@@ -40,6 +40,9 @@ models:
     marts:
       +materialized: table
       +tags: ["marts"]
+    semantic:
+      +materialized: view
+      +tags: ["semantic"]
 
 seeds:
   retail_analytics:
